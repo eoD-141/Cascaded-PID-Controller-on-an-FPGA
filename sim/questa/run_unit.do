@@ -10,7 +10,7 @@ if {[info exists ::env(BENCHES)]} { set benches $::env(BENCHES) }
 if {[file exists work]} { vdel -lib work -all }
 vlib work
 eval vlog -work work +incdir+rtl/include [glob rtl/*.v]
-eval vlog -work work +incdir+rtl/include [glob tb/*.v]
+eval vlog -work work +incdir+rtl/include [glob tb/tb_*.v] tb/dc_motor_plant.v tb/encoder_model.v
 
 set failed {}
 foreach tb $benches {

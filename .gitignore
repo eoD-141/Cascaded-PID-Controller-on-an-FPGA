@@ -15,3 +15,4 @@ results/*.csv
 !results/golden_fixed_*.csv
 build/
 sim/questa/*.log
+quartus/output_files/
