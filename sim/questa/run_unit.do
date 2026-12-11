@@ -4,7 +4,7 @@
 # Each bench prints one "TEST PASSED" or "TEST FAILED" line; this script
 # prints a summary and exits with status 1 if any bench failed.
 
-set benches {tb_fxp_round_sat tb_rate_gen tb_quad_decoder tb_vel_est tb_pwm_gen}
+set benches {tb_fxp_round_sat tb_rate_gen tb_quad_decoder tb_vel_est tb_pwm_gen tb_pid_core tb_pid_regs}
 if {[info exists ::env(BENCHES)]} { set benches $::env(BENCHES) }
 
 if {[file exists work]} { vdel -lib work -all }
