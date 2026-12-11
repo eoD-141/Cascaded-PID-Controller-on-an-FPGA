@@ -901,6 +901,39 @@ def make_leaf_vectors(fc: FixedConfig, hexdir: str, n: int = 3000,
     return [("velvec", n), ("pwmvec", n)]
 
 
+CL_COLS = ("theta_ref", "theta_meas", "omega_ref", "omega_meas", "u_pwm",
+           "duty")
+
+
+def export_closed_loop(d: Design, sc: Scenario, log: dict, name: str,
+                       hexdir: str, aw_off: bool = False):
+    """Golden closed-loop trace for tb_cascaded_motor.v.
+
+    closed_<name>_cfg.hex (8 x 56-bit): n_samples, k_ref, theta_ref (Q8.16),
+        k_load, t_load (Q16.40 N*m), aw_off, theta_ref0 (Q8.16), 0
+    closed_<name>.hex: n_samples x 6 x 32-bit:
+        theta_ref theta_meas omega_ref omega_meas u duty
+    """
+    t = d.timing
+    n = len(log["t_us"])
+    refs = [(ts, v) for ts, v in sc.theta_ref if ts > 0]
+    k_ref = int(round(refs[0][0] / t.h_in)) if refs else n + 1
+    th1 = fxp.to_q(refs[0][1], FMT.Q_FRAC) if refs else 0
+    th0 = fxp.to_q(_pw(sc.theta_ref, 0.0), FMT.Q_FRAC)
+    loads = [(ts, v) for ts, v in sc.t_load if v != 0]
+    k_load = int(round(loads[0][0] / t.h_in)) if loads else n + 1
+    tl = fxp.to_q(loads[0][1], FMT.P_FRAC) if loads else 0
+    assert len(refs) <= 1 and len(loads) <= 1, "TB supports one step each"
+    if refs:
+        assert k_ref % int(round(t.h_out / t.h_in)) == 0
+    cfg = [n, k_ref, th1, k_load, tl, int(aw_off), th0, 0]
+    _write_hex(os.path.join(hexdir, f"closed_{name}_cfg.hex"), cfg, FMT.PW)
+    words = []
+    for k in range(n):
+        words += [log[c][k] for c in CL_COLS]
+    _write_hex(os.path.join(hexdir, f"closed_{name}.hex"), words, 32)
+
+
 def run_fixed(d: Design, outdir_img: str, outdir_res: str) -> dict:
     fc = fixed_config(d)
     print("== Fixed-point configuration")
@@ -936,9 +969,16 @@ def run_fixed(d: Design, outdir_img: str, outdir_res: str) -> dict:
         print(f"   {name}:", {k: round(v, 4) for k, v in res[name].items()})
         write_fixed_csv(os.path.join(outdir_res, f"golden_fixed_{name}.csv"),
                         lx_int)
+        export_closed_loop(d, sc[name], lx_int, name,
+                           os.path.join(REPO, "sim", "hex"))
         plot_float_vs_fixed(os.path.join(outdir_img, f"phase2_{name}.png"),
                             f"{name}: float vs bit-exact fixed point", lf, lx)
-    lx_off = fixed_to_float(simulate_fixed(d, fc, sc["saturation"], "off"))
+    lx_off_int = simulate_fixed(d, fc, sc["saturation"], "off")
+    export_closed_loop(d, sc["saturation"], lx_off_int, "saturation_off",
+                       os.path.join(REPO, "sim", "hex"), aw_off=True)
+    write_fixed_csv(os.path.join(outdir_res, "golden_fixed_saturation_off.csv"),
+                    lx_off_int)
+    lx_off = fixed_to_float(lx_off_int)
     res["saturation_off"] = step_metrics(lx_off, 0.010, 20.0, 0.0)
     hexdir = os.path.join(REPO, "sim", "hex")
     export_all(d, fc, hexdir, os.path.join(REPO, "rtl", "include"))
