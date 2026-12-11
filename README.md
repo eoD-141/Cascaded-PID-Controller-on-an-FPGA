@@ -113,8 +113,8 @@ Convergent rounding: `y = (x + 2^(F-1) - 1 + x[F]) >>> F`. Symmetric saturation 
 | `stb_outer`, outer `pid_core` start | +1 |
 | outer `u_valid` (ω_ref) | +12 |
 | `stb_inner` (PHASE = 16 after `stb_outer`) | +17 |
-| `vel_est` valid, inner `pid_core` start | +18 |
-| inner `u_valid` (u) | +29 |
+| `vel_est` valid, inner `pid_core` start (3-stage `vel_est` pipeline) | +20 |
+| inner `u_valid` (u) | +31 |
 | duty reload at the next carrier valley | +1250 (25 µs) |
 
 Rates: 20 kHz carrier (2 × 1,250 clocks), 10 kHz inner loop (5,000 clocks), 1 kHz outer loop (50,000 clocks). The duty resolution is 1,250 steps (10.3 bits).
@@ -164,19 +164,25 @@ Closed-loop results from `tb_cascaded_motor` (Icarus Verilog 12, all five scenar
 
 Plots of RTL against the golden fixed-point and float models: `docs/img/rtl_vs_golden_<scenario>.png`.
 
-The Questa runs on the project machine are still to be done. `vsim -c -do sim/questa/run_unit.do` and `run_closed_loop.do` print a one-line pass/fail summary.
+Questa (on the project PC, before the `vel_est` pipeline change): all 7 unit benches and all 5 closed-loop scenarios passed, and the CSVs matched the golden model exactly. Run `vsim -c -do sim/questa/run_unit.do` and `vsim -c -do sim/questa/run_closed_loop.do` from the repo root; each prints a one-line pass/fail summary.
 
 ## Resource utilization (Quartus Prime Lite, Cyclone V 5CSEBA6U23I7)
 
-To be filled in from the first compile. There is no board, so every port is a virtual pin.
+From the first compile on the project PC (Quartus Prime Lite). There is no board, so every port is a virtual pin. Cyclone V I7 parts are timing-analysed with the slow 100 °C and slow −40 °C models.
 
-| Resource | Used | Available |
+| Resource | Used |
+| --- | --- |
+| ALMs | 2,252 (5 % of the device) |
+| Registers | 2,278 |
+| DSP blocks | 2 (one per `pid_core`) |
+| Block RAM bits | 0 |
+
+| F_max (target 50 MHz) | First compile | After `vel_est` pipeline |
 | --- | --- | --- |
-| ALMs | TBD | TBD |
-| Registers | TBD | TBD |
-| DSP blocks | TBD (2 expected, one per `pid_core`) | TBD |
-| Block RAM bits | TBD | TBD |
-| F_max (slow 85 °C model) | TBD | target 50 MHz |
+| Slow 100 °C model | 48.71 MHz (slack −0.530 ns) | to be re-run |
+| Slow −40 °C model | 47.02 MHz (slack −1.266 ns) | to be re-run |
+
+The first compile missed 50 MHz only on `cnt_prev → omega` in `vel_est`, where the count subtract, the shift-add constant multiply, the IIR filter and two saturations sat in one clock. Every other path had at least 1 ns of slack. `vel_est` now registers after the subtract and after the multiply (3 stages, +2 clocks of latency, identical results). The resource figures above are from before that change; the pipeline adds 42 flip-flops in RTL (16-bit count delta, 24-bit raw velocity, 2 valid bits).
 
 ## Design notes and limitations
 
