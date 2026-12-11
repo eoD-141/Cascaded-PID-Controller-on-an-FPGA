@@ -34,6 +34,16 @@ module vel_est #(
     reg  signed [CNT_W-1:0] cnt_prev;
     reg  signed [ACC_W-1:0] acc;
 
+    // Three register stages, so no path holds more than one adder chain
+    // (the single-cycle version missed 50 MHz on Cyclone V):
+    //   stage 1: dc   = sat(count - cnt_prev)
+    //   stage 2: w    = sat(dc * K_CNT)          shift-add chain
+    //   stage 3: acc  += w - (acc >>> SHIFT);  omega = sat(acc >>> SHIFT)
+    // valid rises 3 clocks after stb. Results are unchanged.
+    reg  signed [DC_W-1:0]  dc_q;
+    reg  signed [W-1:0]     w_q;
+    reg                     v1, v2;
+
     // count difference (wrap-safe), saturated to DC_W bits
     wire signed [CNT_W-1:0] dc_full = count - cnt_prev;
     wire signed [DC_W-1:0]  dc;
@@ -42,13 +52,13 @@ module vel_est #(
 
     wire signed [RAW_W-1:0] raw_full;
     const_mult #(.IN_W(DC_W), .K(K_CNT), .K_W(K_W), .OUT_W(RAW_W))
-        u_kcnt (.x(dc), .y(raw_full));
+        u_kcnt (.x(dc_q), .y(raw_full));
 
     wire signed [W-1:0] w_raw;
     fxp_round_sat #(.IN_W(RAW_W), .FRAC(0), .OUT_W(W))
         u_raw_sat (.x(raw_full), .y(w_raw), .sat());
 
-    wire signed [ACC_W-1:0] w_raw_x = $signed({{(ACC_W-W){w_raw[W-1]}}, w_raw});
+    wire signed [ACC_W-1:0] w_raw_x = $signed({{(ACC_W-W){w_q[W-1]}}, w_q});
     wire signed [ACC_W-1:0] acc_next = acc + w_raw_x - (acc >>> SHIFT);
 
     wire signed [W-1:0] omega_next;
@@ -58,15 +68,25 @@ module vel_est #(
     always @(posedge clk) begin
         if (rst) begin
             cnt_prev <= {CNT_W{1'b0}};
+            dc_q     <= {DC_W{1'b0}};
+            w_q      <= {W{1'b0}};
             acc      <= {ACC_W{1'b0}};
             omega    <= {W{1'b0}};
+            v1       <= 1'b0;
+            v2       <= 1'b0;
             valid    <= 1'b0;
         end else begin
-            valid <= stb;
+            v1    <= stb;
+            v2    <= v1;
+            valid <= v2;
             if (stb) begin
                 cnt_prev <= count;
-                acc      <= acc_next;
-                omega    <= omega_next;
+                dc_q     <= dc;
+            end
+            if (v1) w_q <= w_raw;
+            if (v2) begin
+                acc   <= acc_next;
+                omega <= omega_next;
             end
         end
     end

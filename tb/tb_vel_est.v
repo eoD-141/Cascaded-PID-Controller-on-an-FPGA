@@ -16,6 +16,7 @@ module tb_vel_est;
     wire        valid;
     vel_est dut (.clk(clk), .rst(rst), .stb(stb), .count(count), .omega(omega), .valid(valid));
 
+    localparam integer LAT = 3;
     integer i, errors = 0;
     reg signed [31:0] expw;
     initial begin
@@ -28,6 +29,7 @@ module tb_vel_est;
             stb = 1'b1;
             @(negedge clk);
             stb = 1'b0;
+            repeat (LAT - 1) @(negedge clk);   // valid comes LAT clocks after stb
             expw = mem[2 * i + 1];
             if (!valid || omega !== expw[23:0]) begin
                 errors = errors + 1;
