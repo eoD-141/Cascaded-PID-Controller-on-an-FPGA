@@ -1,0 +1,8 @@
+# file  format  width_bits  words  contents
+gains_inner.hex  Q6.18  24  6  c_pr c_py c_bi c_ad c_bd c_kt
+gains_outer.hex  Q6.18  24  6  c_pr c_py c_bi c_ad c_bd c_kt
+limits.hex  Q8.16  24  2  OMEGA_MAX V_MAX
+plant_Ad.hex  Q16.40  56  9  row-major Ad (25 us ZOH), states i omega theta
+plant_Bd.hex  Q16.40  56  6  Bv[0..2] (per duty count) then Bt[0..2] (per N*m)
+# W=24 CW=24 ACC_W=52 I_W=42 PW=56
+# K_CNT=80000 K_PWM=26667 (Q.8) HALF_PERIOD=1250 CPR_LOG2=13 VEL_SHIFT=2

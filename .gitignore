@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.venv/
+# simulator / Quartus outputs
+work/
+transcript
+*.wlf
+*.vcd
+quartus/db/
+quartus/incremental_db/
+quartus/output_files/
+# large result logs (small reference CSVs are committed explicitly)
+results/*.csv
+!results/golden_float_*.csv
+!results/golden_fixed_*.csv
+build/
+sim/questa/*.log
+quartus/output_files/
