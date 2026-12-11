@@ -12,3 +12,4 @@ quartus/output_files/
 # large result logs (small reference CSVs are committed explicitly)
 results/*.csv
 !results/golden_float_*.csv
+!results/golden_fixed_*.csv

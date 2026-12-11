@@ -581,10 +581,343 @@ def run_float(d: Design, outdir_img: str, outdir_res: str) -> dict:
     return results
 
 
+
+# --------------------------------------------------------------------------
+# Phase 2: bit-exact fixed-point model, export and test vectors
+# --------------------------------------------------------------------------
+import sys as _sys
+_sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fxp  # noqa: E402
+from golden_fixed import (FMT, COEF_NAMES, PidFixed, VelEstFixed,  # noqa: E402
+                          PlantFixed, quantize_coeffs, theta_from_count,
+                          pwm_k, duty_from_u)
+
+K_PWM_FRAC = 8
+
+
+@dataclass
+class FixedConfig:
+    """Everything the RTL and testbench need, as integers."""
+    inner_c: dict
+    outer_c: dict
+    v_max: int            # Q8.16 V
+    omega_max: int        # Q8.16 rev/s
+    k_cnt: int            # Q.16 rev/s per count per sample
+    k_pwm: int            # counts per V, Q.8
+    half_period: int
+    cpr_log2: int
+    vel_shift: int
+    warnings: list
+
+
+def fixed_config(d: Design) -> FixedConfig:
+    t = d.timing
+    ci, wi = quantize_coeffs(pid_coeffs(d.inner, t.h_in))
+    co, wo = quantize_coeffs(pid_coeffs(d.outer, t.h_out))
+    cpr_log2 = int(round(math.log2(t.cpr)))
+    assert 1 << cpr_log2 == t.cpr, "cpr must be a power of two"
+    k_cnt = fxp.to_q(t.f_inner / t.cpr, FMT.Q_FRAC)
+    assert k_cnt / (1 << FMT.Q_FRAC) == t.f_inner / t.cpr, "K_CNT not exact"
+    return FixedConfig(
+        inner_c=ci, outer_c=co,
+        v_max=fxp.to_q(d.v_max, FMT.Q_FRAC),
+        omega_max=fxp.to_q(d.omega_max, FMT.Q_FRAC),
+        k_cnt=k_cnt,
+        k_pwm=pwm_k(d.v_max, t.pwm_steps, K_PWM_FRAC),
+        half_period=t.pwm_steps, cpr_log2=cpr_log2,
+        vel_shift=t.vel_iir_shift,
+        warnings=[f"inner {w}" for w in wi] + [f"outer {w}" for w in wo])
+
+
+def _aw_code(mode: str) -> int:
+    return 1 if mode == "clamp" else 0
+
+
+def simulate_fixed(d: Design, fc: FixedConfig, sc: Scenario,
+                   aw_mode: str | None = None) -> dict:
+    """Bit-exact closed loop, same event order as simulate() and the RTL.
+
+    The plant advances on the 25 us grid (carrier peaks and valleys). The
+    duty computed at inner sample k (a carrier peak) takes effect at the
+    next valley, 25 us later.
+    """
+    t = d.timing
+    mode_i = aw_mode or d.inner.aw_mode
+    mode_o = aw_mode or d.outer.aw_mode
+    ci = dict(fc.inner_c)
+    co = dict(fc.outer_c)
+    if mode_i == "off":
+        ci["c_kt"] = 0
+    if mode_o == "off":
+        co["c_kt"] = 0
+    pin = PidFixed(ci, fc.v_max, _aw_code(mode_i), d.inner.integ == "tustin")
+    pout = PidFixed(co, fc.omega_max, _aw_code(mode_o),
+                    d.outer.integ == "tustin")
+    vel = VelEstFixed(fc.k_cnt, fc.vel_shift)
+    h_p = t.t_load
+    Ad, Bd = plant_zoh(d.motor, h_p)
+    plant = PlantFixed(Ad, Bd, d.v_max, fc.half_period)
+    sub = int(round(t.h_in / h_p))
+    ratio = int(round(t.h_out / t.h_in))
+    n_in = int(round(sc.t_end / t.h_in))
+    duty_applied = 0
+    duty_pending = 0
+    omega_ref = 0
+    cols = ("t_us", "theta_ref", "theta_meas", "omega_ref", "omega_meas",
+            "u_pwm", "duty", "count", "I_in", "sat_in")
+    log = {k: [0] * n_in for k in cols}
+    for k in range(n_in):
+        tk = k * t.h_in
+        th_ref = fxp.to_q(_pw(sc.theta_ref, tk), FMT.Q_FRAC)
+        cnt = plant.count(fc.cpr_log2)
+        th_meas = theta_from_count(cnt, fc.cpr_log2)
+        w_meas = vel.step(cnt)
+        if k % ratio == 0:
+            omega_ref = pout.step(th_ref, th_meas)
+        u = pin.step(omega_ref, w_meas)
+        duty_pending = duty_from_u(u, fc.k_pwm, fc.half_period, K_PWM_FRAC)
+        for key, val in zip(cols, (int(round(tk * 1e6)), th_ref, th_meas,
+                                   omega_ref, w_meas, u, duty_pending, cnt,
+                                   pin.I, int(pin.sat))):
+            log[key][k] = val
+        for s in range(sub):
+            if s == 1:                 # carrier valley, 25 us after the peak
+                duty_applied = duty_pending
+            tl = plant.tload_q(_pw(sc.t_load, tk + s * h_p))
+            plant.step(duty_applied, tl)
+    return log
+
+
+def fixed_to_float(log: dict) -> dict:
+    sc16 = float(1 << FMT.Q_FRAC)
+    out = {"t": np.array(log["t_us"]) * 1e-6}
+    for k in ("theta_ref", "theta_meas", "omega_ref", "omega_meas", "u_pwm"):
+        out[k] = np.array(log[k]) / sc16
+    return out
+
+
+def write_fixed_csv(path: str, log: dict):
+    keys = ["t_us", "theta_ref", "theta_meas", "omega_ref", "omega_meas",
+            "u_pwm", "duty"]
+    with open(path, "w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(keys)
+        for row in zip(*(log[k] for k in keys)):
+            w.writerow(row)
+
+
+def plot_float_vs_fixed(path: str, title: str, lf: dict, lx: dict):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, ax = plt.subplots(4, 1, figsize=(9, 10), sharex=True)
+    t = lf["t"] * 1e3
+    ax[0].plot(t, lf["theta_meas"], label="float")
+    ax[0].plot(t, lx["theta_meas"], "--", label="fixed")
+    ax[0].plot(t, lf["theta_ref"], "k:", label="theta_ref")
+    ax[1].plot(t, lf["omega_meas"], label="float")
+    ax[1].plot(t, lx["omega_meas"], "--", label="fixed")
+    ax[2].plot(t, lf["u_pwm"], label="float")
+    ax[2].plot(t, lx["u_pwm"], "--", label="fixed")
+    ax[3].plot(t, (lx["theta_meas"] - lf["theta_meas"]) * 8192,
+               label="theta fixed - float (counts)")
+    ax[0].set_ylabel("position (rev)")
+    ax[1].set_ylabel("velocity (rev/s)")
+    ax[2].set_ylabel("voltage (V)")
+    ax[3].set_ylabel("difference (counts)")
+    ax[3].set_xlabel("time (ms)")
+    for a in ax:
+        a.grid(True, alpha=0.3)
+        a.legend(fontsize=8)
+    ax[0].set_title(title)
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    plt.close(fig)
+
+
+def _write_hex(path: str, words: list, w: int):
+    with open(path, "w") as f:
+        for x in words:
+            f.write(fxp.to_hex(x, w) + "\n")
+
+
+def export_all(d: Design, fc: FixedConfig, hexdir: str, incdir: str) -> list:
+    """Write every .hex file, pid_defaults.vh and a manifest."""
+    os.makedirs(hexdir, exist_ok=True)
+    os.makedirs(incdir, exist_ok=True)
+    t = d.timing
+    W, CW, PW = FMT.W, FMT.CW, FMT.PW
+    man = []
+    _write_hex(os.path.join(hexdir, "gains_inner.hex"),
+               [fc.inner_c[k] for k in COEF_NAMES], CW)
+    man.append(("gains_inner.hex", f"Q{FMT.C_INT}.{FMT.C_FRAC}", CW, 6,
+                " ".join(COEF_NAMES)))
+    _write_hex(os.path.join(hexdir, "gains_outer.hex"),
+               [fc.outer_c[k] for k in COEF_NAMES], CW)
+    man.append(("gains_outer.hex", f"Q{FMT.C_INT}.{FMT.C_FRAC}", CW, 6,
+                " ".join(COEF_NAMES)))
+    _write_hex(os.path.join(hexdir, "limits.hex"),
+               [fc.omega_max, fc.v_max], W)
+    man.append(("limits.hex", f"Q{FMT.Q_INT}.{FMT.Q_FRAC}", W, 2,
+                "OMEGA_MAX V_MAX"))
+    Ad, Bd = plant_zoh(d.motor, t.t_load)
+    pl = PlantFixed(Ad, Bd, d.v_max, fc.half_period)
+    _write_hex(os.path.join(hexdir, "plant_Ad.hex"),
+               [pl.Ad[i][j] for i in range(3) for j in range(3)], PW)
+    man.append(("plant_Ad.hex", f"Q{FMT.P_INT}.{FMT.P_FRAC}", PW, 9,
+                "row-major Ad (25 us ZOH), states i omega theta"))
+    _write_hex(os.path.join(hexdir, "plant_Bd.hex"),
+               [pl.Bv[i] for i in range(3)] + [pl.Bt[i] for i in range(3)], PW)
+    man.append(("plant_Bd.hex", f"Q{FMT.P_INT}.{FMT.P_FRAC}", PW, 6,
+                "Bv[0..2] (per duty count) then Bt[0..2] (per N*m)"))
+    with open(os.path.join(hexdir, "manifest.txt"), "w") as f:
+        f.write("# file  format  width_bits  words  contents\n")
+        for row in man:
+            f.write("  ".join(str(x) for x in row) + "\n")
+        f.write(f"# W={W} CW={CW} ACC_W={FMT.ACC_W} I_W={FMT.I_W} PW={PW}\n")
+        f.write(f"# K_CNT={fc.k_cnt} K_PWM={fc.k_pwm} (Q.{K_PWM_FRAC}) "
+                f"HALF_PERIOD={fc.half_period} CPR_LOG2={fc.cpr_log2} "
+                f"VEL_SHIFT={fc.vel_shift}\n")
+    # Verilog reset values
+    def vh(name, val, w):
+        sign = "-" if val < 0 else ""
+        return f"localparam signed [{w - 1}:0] {name} = {sign}{w}'sd{abs(val)};"
+    lines = [
+        "// Generated by sim/dc_motor_cascaded_pid.py -- do not edit.",
+        f"// Signals Q{FMT.Q_INT}.{FMT.Q_FRAC}, coefficients Q{FMT.C_INT}.{FMT.C_FRAC}.",
+        "`ifndef PID_DEFAULTS_VH",
+        "`define PID_DEFAULTS_VH",
+    ]
+    for loop, c in (("IN", fc.inner_c), ("OUT", fc.outer_c)):
+        for k in COEF_NAMES:
+            lines.append(vh(f"DEF_{loop}_{k.upper()}", c[k], CW))
+    lines.append(vh("DEF_OMEGA_MAX", fc.omega_max, W))
+    lines.append(vh("DEF_V_MAX", fc.v_max, W))
+    lines.append(f"localparam integer DEF_K_CNT = {fc.k_cnt};")
+    lines.append(f"localparam integer DEF_K_PWM = {fc.k_pwm};")
+    lines.append(f"localparam integer DEF_K_PWM_FRAC = {K_PWM_FRAC};")
+    lines.append(f"localparam integer DEF_HALF_PERIOD = {fc.half_period};")
+    lines.append(f"localparam integer DEF_CPR_LOG2 = {fc.cpr_log2};")
+    lines.append(f"localparam integer DEF_VEL_SHIFT = {fc.vel_shift};")
+    lines.append("`endif")
+    with open(os.path.join(incdir, "pid_defaults.vh"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    return man
+
+
+def make_pid_vectors(d: Design, fc: FixedConfig, hexdir: str,
+                     n: int = 2000, seed: int = 1) -> list:
+    """Stimulus/response files for tb_pid_core.v.
+
+    For each case: pidvec_<name>_cfg.hex holds 10 words
+      c_pr c_py c_bi c_ad c_bd c_kt u_max aw_mode tustin n_steps
+    and pidvec_<name>.hex holds n_steps x 4 words: r y u_expected sat.
+    All words are 24-bit two's complement.
+    """
+    rng = np.random.default_rng(seed)
+    t = d.timing
+    lim = (1 << (FMT.CW - 1)) - 1
+    W = FMT.W
+
+    def gains_kd(frac):
+        g = PidGains(**{**d.inner.__dict__})
+        g.Kd = frac * g.Kp * plant_constants(d.motor, d.v_max)["tau_m_s"]
+        return g
+
+    cases = []
+    cases.append(("inner_be_bc", fc.inner_c, fc.v_max, 0, False))
+    cases.append(("outer_be", fc.outer_c, fc.omega_max, 0, False))
+    g = gains_kd(0.1)
+    cq, _ = quantize_coeffs(pid_coeffs(g, t.h_in))
+    cases.append(("inner_kd_bc", cq, fc.v_max, 0, False))
+    g = gains_kd(0.1)
+    g.integ = "tustin"
+    cq, _ = quantize_coeffs(pid_coeffs(g, t.h_in))
+    cases.append(("inner_kd_tustin", cq, fc.v_max, 0, True))
+    cases.append(("inner_clamp", fc.inner_c, fc.v_max, 1, False))
+    rnd = {k: int(rng.integers(-lim, lim + 1)) for k in COEF_NAMES}
+    rnd["c_ad"] = int(rng.integers(0, lim + 1))
+    cases.append(("random_extreme", rnd, (1 << (W - 1)) - 1, 0, False))
+    out = []
+    for name, c, umax, aw, tus in cases:
+        pid = PidFixed(c, umax, aw, tus)
+        # stimulus: smooth random walk with steps, plus full-range bursts
+        words = []
+        r = y = 0
+        big = name == "random_extreme"
+        for i in range(n):
+            if big or rng.random() < 0.02:
+                r = int(rng.integers(-(1 << (W - 1)) + 1, 1 << (W - 1)))
+            else:
+                r = fxp.sat(r + int(rng.normal(0, 2000)), W)
+            if big:
+                y = int(rng.integers(-(1 << (W - 1)) + 1, 1 << (W - 1)))
+            else:
+                y = fxp.sat(y + (r - y) // 16 + int(rng.normal(0, 3000)), W)
+            u = pid.step(r, y)
+            words += [r, y, u, int(pid.sat)]
+        cfg = [c[k] for k in COEF_NAMES] + [umax, aw, int(tus), n]
+        _write_hex(os.path.join(hexdir, f"pidvec_{name}_cfg.hex"), cfg, W)
+        _write_hex(os.path.join(hexdir, f"pidvec_{name}.hex"), words, W)
+        sats = sum(words[3::4])
+        out.append((name, n, sats, pid.ovf))
+    return out
+
+
+def run_fixed(d: Design, outdir_img: str, outdir_res: str) -> dict:
+    fc = fixed_config(d)
+    print("== Fixed-point configuration")
+    for name, c in (("inner", fc.inner_c), ("outer", fc.outer_c)):
+        print(f"   {name}: " + " ".join(
+            f"{k}={c[k]} ({c[k] / (1 << FMT.C_FRAC):.6g})" for k in COEF_NAMES))
+    print(f"   v_max={fc.v_max} omega_max={fc.omega_max} K_CNT={fc.k_cnt} "
+          f"K_PWM={fc.k_pwm} (Q.{K_PWM_FRAC}) half_period={fc.half_period}")
+    for w in fc.warnings:
+        print("   WARNING:", w)
+    sc = scenarios(d)
+    res = {}
+    print("== Float vs fixed (bit-exact model) closed loop")
+    for name, mode in (("step", None), ("disturbance", None),
+                       ("saturation", "backcalc")):
+        lf = simulate(d, sc[name], aw_mode=mode)
+        lx_int = simulate_fixed(d, fc, sc[name], aw_mode=mode)
+        lx = fixed_to_float(lx_int)
+        dth = np.abs(lx["theta_meas"] - lf["theta_meas"]) * 8192
+        du = np.abs(lx["u_pwm"] - lf["u_pwm"])
+        res[name] = {"max_theta_diff_counts": float(dth.max()),
+                     "rms_theta_diff_counts": float(np.sqrt(np.mean(dth ** 2))),
+                     "max_u_diff_V": float(du.max())}
+        if name == "step":
+            res[name].update({f"fixed_{k}": v for k, v in
+                              step_metrics(lx, 0.010, 1.0, 0.0).items()})
+        if name == "disturbance":
+            res[name].update({f"fixed_{k}": v for k, v in
+                              disturbance_metrics(lx, 0.020).items()})
+        if name == "saturation":
+            res[name].update({f"fixed_{k}": v for k, v in
+                              step_metrics(lx, 0.010, 20.0, 0.0).items()})
+        print(f"   {name}:", {k: round(v, 4) for k, v in res[name].items()})
+        write_fixed_csv(os.path.join(outdir_res, f"golden_fixed_{name}.csv"),
+                        lx_int)
+        plot_float_vs_fixed(os.path.join(outdir_img, f"phase2_{name}.png"),
+                            f"{name}: float vs bit-exact fixed point", lf, lx)
+    lx_off = fixed_to_float(simulate_fixed(d, fc, sc["saturation"], "off"))
+    res["saturation_off"] = step_metrics(lx_off, 0.010, 20.0, 0.0)
+    hexdir = os.path.join(REPO, "sim", "hex")
+    export_all(d, fc, hexdir, os.path.join(REPO, "rtl", "include"))
+    vec = make_pid_vectors(d, fc, hexdir)
+    print("== Exported sim/hex/* and rtl/include/pid_defaults.vh")
+    for name, n, sats, ovf in vec:
+        print(f"   pidvec_{name}: {n} steps, {sats} saturated, ovf={ovf}")
+    res["vectors"] = vec
+    return res
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--phase", default="float", choices=["float"])
+    ap.add_argument("--phase", default="all",
+                    choices=["float", "fixed", "all"])
     ap.add_argument("--fc-inner", type=float, default=40.0,
                     help="inner-loop crossover target, Hz")
     ap.add_argument("--ratio", type=float, default=8.0,
@@ -598,8 +931,11 @@ def main():
     args = ap.parse_args()
     d = design_gains(Design(), args.fc_inner, args.ratio,
                      args.kd_inner, args.kd_outer, args.ti_frac)
-    run_float(d, os.path.join(REPO, "docs", "img"),
-              os.path.join(REPO, "results"))
+    img, res = os.path.join(REPO, "docs", "img"), os.path.join(REPO, "results")
+    if args.phase in ("float", "all"):
+        run_float(d, img, res)
+    if args.phase in ("fixed", "all"):
+        run_fixed(d, img, res)
 
 
 if __name__ == "__main__":
