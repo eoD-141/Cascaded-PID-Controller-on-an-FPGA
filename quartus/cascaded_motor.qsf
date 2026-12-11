@@ -1,0 +1,27 @@
+# Quartus Prime Lite project for resource and Fmax reports only.
+# There is no board: every port is a virtual pin, so no pin assignments
+# are needed. Target: the DE10-Nano's Cyclone V SoC device.
+set_global_assignment -name FAMILY "Cyclone V"
+set_global_assignment -name DEVICE 5CSEBA6U23I7
+set_global_assignment -name TOP_LEVEL_ENTITY cascaded_motor_top
+set_global_assignment -name PROJECT_OUTPUT_DIRECTORY output_files
+set_global_assignment -name SEARCH_PATH ../rtl/include
+set_global_assignment -name VERILOG_FILE ../rtl/fxp_round_sat.v
+set_global_assignment -name VERILOG_FILE ../rtl/const_mult.v
+set_global_assignment -name VERILOG_FILE ../rtl/rate_gen.v
+set_global_assignment -name VERILOG_FILE ../rtl/quad_decoder.v
+set_global_assignment -name VERILOG_FILE ../rtl/vel_est.v
+set_global_assignment -name VERILOG_FILE ../rtl/pid_core.v
+set_global_assignment -name VERILOG_FILE ../rtl/pid_regs.v
+set_global_assignment -name VERILOG_FILE ../rtl/pwm_gen.v
+set_global_assignment -name VERILOG_FILE ../rtl/cascaded_motor_top.v
+set_global_assignment -name SDC_FILE cascaded_motor.sdc
+set_global_assignment -name VERILOG_INPUT_VERSION VERILOG_2001
+# no board: keep every port off the device pins (clk stays a real pin so
+# the timing analyzer sees a clock source)
+set_instance_assignment -name VIRTUAL_PIN ON -to enc_a
+set_instance_assignment -name VIRTUAL_PIN ON -to enc_b
+set_instance_assignment -name VIRTUAL_PIN ON -to rst
+set_instance_assignment -name VIRTUAL_PIN ON -to avs_*
+set_instance_assignment -name VIRTUAL_PIN ON -to pwm_*
+set_instance_assignment -name VIRTUAL_PIN ON -to dbg_*
