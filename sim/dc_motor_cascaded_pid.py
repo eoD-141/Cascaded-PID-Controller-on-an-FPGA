@@ -864,6 +864,42 @@ def make_pid_vectors(d: Design, fc: FixedConfig, hexdir: str,
     return out
 
 
+def make_leaf_vectors(fc: FixedConfig, hexdir: str, n: int = 3000,
+                      seed: int = 2) -> list:
+    """Vectors for tb_vel_est.v and tb_pwm_gen.v (32-bit words).
+
+    velvec.hex: n x [count, omega_expected]
+    pwmvec.hex: n x [u, duty_expected]
+    """
+    rng = np.random.default_rng(seed)
+    vel = VelEstFixed(fc.k_cnt, fc.vel_shift)
+    words = []
+    cnt = 0
+    for i in range(n):
+        if i % 500 == 499:
+            cnt += int(rng.integers(-60000, 60000))     # exercise saturation
+        else:
+            cnt += int(rng.integers(-8, 9))
+        cnt = ((cnt + (1 << 31)) % (1 << 32)) - (1 << 31)   # 32-bit wrap
+        words += [cnt, vel.step(cnt)]
+    # VelEstFixed computes the difference without wrap; the RTL does it in
+    # CNT_W bits. They agree because the difference is saturated to 16 bits.
+    _write_hex(os.path.join(hexdir, "velvec.hex"), words, 32)
+    words = []
+    W = FMT.W
+    for i in range(n):
+        if i < 64:
+            u = [0, 1, -1, fc.v_max, -fc.v_max, (1 << (W - 1)) - 1,
+                 -(1 << (W - 1)) + 1][i % 7]
+        else:
+            u = int(rng.integers(-(1 << (W - 1)) + 1, 1 << (W - 1)))
+            if rng.random() < 0.7:
+                u = u % (2 * fc.v_max) - fc.v_max
+        words += [u, duty_from_u(u, fc.k_pwm, fc.half_period, K_PWM_FRAC)]
+    _write_hex(os.path.join(hexdir, "pwmvec.hex"), words, 32)
+    return [("velvec", n), ("pwmvec", n)]
+
+
 def run_fixed(d: Design, outdir_img: str, outdir_res: str) -> dict:
     fc = fixed_config(d)
     print("== Fixed-point configuration")
@@ -906,6 +942,7 @@ def run_fixed(d: Design, outdir_img: str, outdir_res: str) -> dict:
     hexdir = os.path.join(REPO, "sim", "hex")
     export_all(d, fc, hexdir, os.path.join(REPO, "rtl", "include"))
     vec = make_pid_vectors(d, fc, hexdir)
+    make_leaf_vectors(fc, hexdir)
     print("== Exported sim/hex/* and rtl/include/pid_defaults.vh")
     for name, n, sats, ovf in vec:
         print(f"   pidvec_{name}: {n} steps, {sats} saturated, ovf={ovf}")
