@@ -4,7 +4,7 @@
 #     bash sim/run_iverilog.sh [bench ...]
 set -u
 cd "$(dirname "$0")/.."
-benches=${*:-"tb_fxp_round_sat tb_rate_gen tb_quad_decoder tb_vel_est tb_pwm_gen"}
+benches=${*:-"tb_fxp_round_sat tb_rate_gen tb_quad_decoder tb_vel_est tb_pwm_gen tb_pid_core tb_pid_regs"}
 fail=0
 mkdir -p build
 for tb in $benches; do
