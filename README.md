@@ -2,6 +2,8 @@
 
 A synthesizable, fixed-point, two-loop cascaded PID controller in Verilog-2001 for a permanent-magnet DC motor. A 1 kHz position loop drives a 10 kHz velocity loop, which drives a 20 kHz center-aligned PWM. The project includes a bit-exact Python golden model and a self-checking closed-loop testbench. That testbench runs a fixed-point motor and encoder model in the loop and matches the golden model **sample for sample**.
 
+The reasoning behind the plant model, tuning, Q-formats and hardware trade-offs is in [docs/DESIGN_RATIONALE.md](docs/DESIGN_RATIONALE.md).
+
 ```mermaid
 flowchart LR
     REGS["pid_regs<br/>Avalon-MM, shadow + commit"] -- "theta_ref, gains" --> OUT
