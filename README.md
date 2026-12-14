@@ -200,3 +200,7 @@ Questa at 3c02afe: all 7 unit benches and all 5 closed-loop scenarios pass, and 
 - Intel, Cyclone V variable-precision DSP block (one 27 × 27 per block): https://www.intel.com/content/www/us/en/docs/programmable/683694/current/variable-precision-dsp-block.html
 - Terasic DE10-Nano user manual (50 MHz clocks, 5CSEBA6U23I7): https://ftp.intel.com/Public/Pub/fpgaup/pub/Intel_Material/Boards/DE10-Nano/DE10_Nano_User_Manual.pdf
 - SciPy `cont2discrete`: https://docs.scipy.org/doc/scipy/reference/generated/scipy.signal.cont2discrete.html
+
+## License
+
+This project is released under the [MIT License](LICENSE).
