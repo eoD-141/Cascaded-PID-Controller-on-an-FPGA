@@ -172,23 +172,23 @@ Questa (on the project PC, before the `vel_est` pipeline change): all 7 unit ben
 
 ## Resource utilization (Quartus Prime Lite, Cyclone V 5CSEBA6U23I7)
 
-Compiled on the project PC with Quartus Prime Lite at commit 3c02afe (0 errors). There is no board, so every port is a virtual pin and F_max covers internal register-to-register paths only. Cyclone V I7 parts are timing-analysed with the slow 100 °C and slow −40 °C models.
+Compiled on the project PC with Quartus Prime Lite at commit f0ba196 (0 errors). There is no board, so every port is a virtual pin and F_max covers internal register-to-register paths only. Cyclone V I7 parts are timing-analysed with the slow 100 °C and slow −40 °C models.
 
-| Resource | First compile (577ff4e) | Current (3c02afe) |
+| Resource | First compile (33bd1dc) | Current (f0ba196) |
 | --- | --- | --- |
 | ALMs | 2,252 (5 % of the device) | 2,198 |
 | Registers | 2,278 | 2,315 |
 | DSP blocks | 2 (one per `pid_core`) | 2 |
 | Block RAM bits | 0 | 0 |
 
-| F_max (target 50 MHz) | First compile (577ff4e) | Current (3c02afe) |
+| F_max (target 50 MHz) | First compile (33bd1dc) | Current (f0ba196) |
 | --- | --- | --- |
 | Slow 100 °C model | 48.71 MHz (slack −0.530 ns) | 58.74 MHz (slack +2.977 ns) |
 | Slow −40 °C model | 47.02 MHz (slack −1.266 ns) | 56.44 MHz (slack +2.281 ns) |
 
 The first compile missed 50 MHz only on `cnt_prev → omega` in `vel_est`, where the count subtract, the shift-add constant multiply, the IIR filter and two saturations sat in one clock. Every other path had at least 1 ns of slack. `vel_est` now registers after the subtract and after the multiply (3 stages, +2 clocks of latency, identical results), and the design meets 50 MHz on both models. The slowest path is now the inner `pid_core` output u → `duty_pend` in `pwm_gen`.
 
-Questa at 3c02afe: all 7 unit benches and all 5 closed-loop scenarios pass, and the closed-loop CSVs still match the golden model exactly.
+Questa at f0ba196: all 7 unit benches and all 5 closed-loop scenarios pass, and the closed-loop CSVs still match the golden model exactly.
 
 ## Design notes and limitations
 

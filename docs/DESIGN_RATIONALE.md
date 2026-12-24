@@ -333,8 +333,8 @@ With `SHIFT = 2` ($a = 1/4$), `acc` keeps 2 extra fraction bits (`ACC_W = W + SH
 
 **Alternatives considered.**
 - A DSP multiply for $\Delta c \cdot K_{CNT}$.
-- The original single-cycle `vel_est` (commit `577ff4e`).
-- The 3-stage version (commit `3c02afe`).
+- The original single-cycle `vel_est` (commit `33bd1dc`).
+- The 3-stage version (commit `f0ba196`).
 
 **Decision and trade-off.** The multiply is a constant, so `const_mult.v` builds it from shifts and adds and uses no DSP. In the first Quartus compile, `cnt_prev → omega` failed 50 MHz: Fmax was 48.71 MHz (slack −0.530 ns) at slow 100 °C and 47.02 MHz (−1.266 ns) at slow −40 °C, because the subtract, the shift-add chain, the IIR and two saturations were all in one clock. I registered after the subtract (`dc_q`) and after the multiply (`w_q`). The results are bit-identical (same `velvec.hex` and closed-loop CSVs), latency grows by 2 clocks (inner start moves to +20), and the design now closes at **58.74 MHz / 56.44 MHz** (slack +2.977 / +2.281 ns). ALMs dropped from 2,252 to 2,198 and registers rose from 2,278 to 2,315. The slowest path is now inner `pid_core` `u` → `pwm_gen` `duty_pend`.
 
@@ -409,7 +409,7 @@ I did not analyse quantization limit cycles separately. What the closed-loop ben
 | `docs/img/phase1_margins.png` | Inner and outer open-loop Bode plots including ZOH, averaging, IIR and PWM delay |
 | `sim/sweeps.py`, `results/sweep_*.csv`, `docs/img/sweep_*.png` | Word-length and $T_t$ sweeps on the bit-exact model; checks first that its default point equals `golden_fixed_saturation.csv` |
 | `docs/img/phase2_*.png` | Float vs bit-exact fixed-point closed loop |
-| `sim/questa/run_unit.do`, `run_closed_loop.do` | Reference simulator: all 7 unit benches and all 5 closed-loop scenarios pass in Questa at `3c02afe` |
+| `sim/questa/run_unit.do`, `run_closed_loop.do` | Reference simulator: all 7 unit benches and all 5 closed-loop scenarios pass in Questa at `f0ba196` |
 | `quartus/cascaded_motor.qsf`, `.sdc` | Cyclone V `5CSEBA6U23I7`: 2,198 ALMs, 2,315 registers, 2 DSP, 0 block RAM bits; Fmax 58.74 / 56.44 MHz against a 20 ns constraint |
 
 To regenerate everything that depends on the tuning: `python sim/dc_motor_cascaded_pid.py --phase all`, then `python sim/check_golden.py`. The run is deterministic: the vector generators use fixed seeds (`seed=1`, `seed=2`).
