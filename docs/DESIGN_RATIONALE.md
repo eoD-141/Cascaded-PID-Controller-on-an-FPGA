@@ -198,7 +198,29 @@ So torque disturbances would decay with the slow $\tau_m$ = 16.9 ms mode *(deriv
 | `clamp` | 8.80 V | 12.1 ms | 50.03 rev/s |
 | `off` | 12.00 V (hits the $\pm u_{max}$ integrator clamp) | 22.7 ms | 52.62 rev/s |
 
-I have not swept $T_t$, so I cannot claim 2 ms is optimal. What the table shows is that it removes the windup overshoot ($\omega_{max}$ = 50 rev/s is honoured to within 0.07 %) and cuts the time spent saturated from 22.7 ms to 12.8 ms compared with no anti-windup.
+Back-calculation at 2 ms removes the windup overshoot ($\omega_{max}$ = 50 rev/s is honoured to within 0.07 %) and cuts the time spent saturated from 22.7 ms to 12.8 ms compared with no anti-windup.
+
+*$T_t$ sweep.* `python sim/sweeps.py --study tt` runs the bit-exact model for 18 values of $T_t$ from 0.1 to 100 ms, plus `clamp` and `off`. All numbers are in `results/sweep_tt.csv`. The step is 0 → 20 rev. The reversal commands 0 rev while the motor is moving at 50 rev/s. "Time to 50" is the time until the speed stays within 2 % of the limit.
+
+![Peak speed and settling against Tt](img/sweep_tt.png)
+
+| $T_t$ | Peak $\omega$, step | Time to 50, step | Peak $\omega$, reversal | Time to 50, reversal |
+| --- | --- | --- | --- | --- |
+| 0.1 ms | 50.03 rev/s | 27.8 ms | 50.03 rev/s | 37.1 ms |
+| **2 ms (used)** | **50.04 rev/s** | **27.3 ms** | **50.03 rev/s** | **36.6 ms** |
+| 4 ms | 50.10 rev/s | 25.1 ms | 50.07 rev/s | 34.9 ms |
+| 6 ms | 50.55 rev/s | 22.3 ms | 50.45 rev/s | 31.8 ms |
+| 8.443 ms ($T_i$, the fallback) | 51.85 rev/s | 36.0 ms | 52.13 rev/s | 46.3 ms |
+| ≥ 12 ms | 52.62 rev/s | 38.7 ms | 52.62 rev/s | 47.9 ms |
+| `clamp` | 50.03 rev/s | 27.8 ms | 50.03 rev/s | 37.2 ms |
+| `off` | 52.62 rev/s | 38.7 ms | 52.62 rev/s | 47.9 ms |
+
+- **2 ms is a safe choice, not the fastest one.** Everything up to 4 ms keeps the overshoot at or below 0.2 %. Of the values tested, 6 ms reaches the speed limit soonest, 5.0 ms earlier than 2 ms, but with 1.1 % overshoot, and at 7 ms the overshoot already leaves the 2 % band. 4 ms gains 2.2 ms with 0.2 % overshoot.
+- **It barely matters for position.** The 2 % position settling time of the 20 rev step is between 417.2 and 418.5 ms for every setting, because most of that time is the slew at the speed limit.
+- **From 12 ms up, back-calculation does nothing useful.** The integrator reaches its ±12 V clamp first, and the results match `off`.
+- **Anti-windup does not help every case.** With the load at 1.2 times stall torque for 50 ms while holding position, recovery to within 0.01 rev takes 131.8 ms at 2 ms and 122.0 ms with anti-windup off, because the wound-up integrator pushes back towards the target. Neither overshoots.
+
+I keep 2 ms because respecting the speed limit matters more here than a few milliseconds of acceleration. $T_t$ only sets `c_kt`, a runtime register, so it can be changed without recompiling. In RTL I have simulated only the 2 ms and `off` cases of the step; the other points are golden model only.
 
 Resulting coefficients (Q6.18, `rtl/include/pid_defaults.vh`):
 
@@ -264,7 +286,28 @@ $K_{p,o} = 31.416$ is 98.2 % of the Q6.18 full scale $(2^{23}-1)/2^{18} = 31.999
 
 *Trade-off accepted.* $K_{p,o}$ uses 98.2 % of the Q6.18 range, so the outer crossover cannot be raised above about 5.09 Hz *(derived: 32/(2π))* without changing `C_INT`. I kept Q6.18 and the 5 Hz design. `quantize_coeffs()` warns on any coefficient that overflows, or quantizes with more than 0.1 % relative error, so retuning cannot silently clip a gain.
 
-*Word-length sweep.* The repo has no automated word-length sweep. The evidence for these widths is (a) the float-vs-fixed closed-loop comparison in `run_fixed()`: max $|\Delta\theta|$ = 1 count in all three scenarios, RMS 0.18 / 0.33 / 0.26 counts, and (b) `check_golden.py`: fixed PID vs float PID with $K_d > 0$, max $|\Delta u| = 3.08\times10^{-4}$ V. The larger closed-loop $|\Delta u|$ (≤ 0.40 V) comes from 1-count timing differences multiplied by $K_{p,i} \times 1.22$ rev/s per count, not from datapath precision.
+*Word-length sweep.* `python sim/sweeps.py --study word` reruns the bit-exact model at other widths and compares each one with the same model at Q8.32 / Q6.40, so encoder and PWM quantization are identical on both sides. All numbers are in `results/sweep_wordlength.csv`. "Error in $u$" feeds the recorded encoder counts to both controllers open loop and takes the largest difference over the step, disturbance and saturation scenarios. For scale, one PWM step is 12 V / 1250 = 9.6 mV.
+
+![Error in u against fraction bits](img/sweep_wordlength.png)
+
+| Signals | Coefficients | Error in $u$ | Closed-loop count difference | What it shows |
+| --- | --- | --- | --- | --- |
+| Q8.12 | Q6.18 | 62 mV | 2 | Below 13 bits the 1/8192 rev encoder count no longer fits |
+| Q8.13 | Q6.18 | 0.54 mV | 1 | Smallest signal fraction under one PWM step |
+| Q8.16 | Q6.14 | 32.6 mV | 4 | Coefficient rounding dominates |
+| Q8.16 | Q6.15 | 5.5 mV | 1 | Smallest coefficient fraction under one PWM step |
+| Q8.13 | Q6.15 | 5.6 mV | 1 | Both minimums together (21 × 21) |
+| **Q8.16** | **Q6.18** | **0.44 mV** | **1** | **Used** |
+| Q8.19 | Q6.21 | 0.14 mV | 1 | 27 × 27, the largest single-DSP multiply |
+| Q8.16 | Q7.17 | 4.3 mV | 1 | Same 24 bits, twice the gain range |
+| Q8.16 | Q5.19 | 21 V | 4,670 | $K_{p,o}$ clips at 16, and settling goes from 123.5 to 238.6 ms |
+| Q6.16 | Q6.18 | 8.1 V | 49,306 | $\omega_{max}$ = 50 rev/s does not fit in ±32 |
+
+- **Fraction bits.** 16 and 18 each sit 3 bits above the smallest width that keeps the error under one PWM step. Wider formats do not improve the closed loop: it stays within 1 count from Q8.13 / Q6.15 up. So 24 bits is a margin, not a minimum.
+- **Integer bits.** 6 coefficient bits is the minimum for $K_{p,o}$ = 31.4. For signals, Q7.16 (±64) gives the same results as Q8.16 in all three scenarios. I keep Q8 because the no-load speed of 68.4 rev/s does not fit in ±64.
+- **Q7.17 is better than I assumed.** I rejected it above for halving coefficient resolution. For these gains the cost is 4.3 mV instead of 0.44 mV, still under half a PWM step, with the same closed-loop behaviour. It would lift the $K_{p,o}$ ceiling from 32 to 64. I have not changed the RTL, but Q7.17 is the first thing to try if the outer loop needs to be faster.
+
+The sweep covers the default gains, plus a derivative case ($K_d = 0.1\,K_p\tau_m$, $N = 10$) that gives the same thresholds. Much smaller gains would need more coefficient bits. The non-default widths were run only in the golden model, not in RTL simulation or Quartus, so I make no claim about their area or Fmax. The larger float-vs-fixed closed-loop $|\Delta u|$ (≤ 0.40 V) printed by `run_fixed()` comes from 1-count timing differences multiplied by $K_{p,i} \times 1.22$ rev/s per count, not from datapath precision.
 
 ### ADR-2: One time-shared multiplier per `pid_core`
 
@@ -364,6 +407,7 @@ I did not analyse quantization limit cycles separately. What the closed-loop ben
 | `tb/tb_cascaded_motor.v` | Closed loop with `dc_motor_plant` + `encoder_model`: scenarios 0–3 bit-exact against `closed_*.hex` (0 differing rows out of 3,000 / 3,000 / 8,000 / 8,000), plus clamp, X, idle, overshoot and commit-timing checks |
 | `sim/compare_csv.py` | RTL vs golden overlay: `docs/img/rtl_vs_golden_{step,disturbance,saturation,saturation_off}.png` |
 | `docs/img/phase1_margins.png` | Inner and outer open-loop Bode plots including ZOH, averaging, IIR and PWM delay |
+| `sim/sweeps.py`, `results/sweep_*.csv`, `docs/img/sweep_*.png` | Word-length and $T_t$ sweeps on the bit-exact model; checks first that its default point equals `golden_fixed_saturation.csv` |
 | `docs/img/phase2_*.png` | Float vs bit-exact fixed-point closed loop |
 | `sim/questa/run_unit.do`, `run_closed_loop.do` | Reference simulator: all 7 unit benches and all 5 closed-loop scenarios pass in Questa at `3c02afe` |
 | `quartus/cascaded_motor.qsf`, `.sdc` | Cyclone V `5CSEBA6U23I7`: 2,198 ALMs, 2,315 registers, 2 DSP, 0 block RAM bits; Fmax 58.74 / 56.44 MHz against a 20 ns constraint |
