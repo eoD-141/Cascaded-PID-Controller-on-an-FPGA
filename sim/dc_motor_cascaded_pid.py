@@ -588,7 +588,7 @@ def run_float(d: Design, outdir_img: str, outdir_res: str) -> dict:
 import sys as _sys
 _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fxp  # noqa: E402
-from golden_fixed import (FMT, COEF_NAMES, PidFixed, VelEstFixed,  # noqa: E402
+from golden_fixed import (FMT, Fmt, COEF_NAMES, PidFixed, VelEstFixed,  # noqa: E402
                           PlantFixed, quantize_coeffs, theta_from_count,
                           pwm_k, duty_from_u)
 
@@ -610,18 +610,20 @@ class FixedConfig:
     warnings: list
 
 
-def fixed_config(d: Design) -> FixedConfig:
+def fixed_config(d: Design, fmt: Fmt = FMT) -> FixedConfig:
+    """Quantize a design to `fmt`. The RTL uses the default FMT; other formats
+    are only for the word-length sweep (sim/sweeps.py)."""
     t = d.timing
-    ci, wi = quantize_coeffs(pid_coeffs(d.inner, t.h_in))
-    co, wo = quantize_coeffs(pid_coeffs(d.outer, t.h_out))
+    ci, wi = quantize_coeffs(pid_coeffs(d.inner, t.h_in), fmt)
+    co, wo = quantize_coeffs(pid_coeffs(d.outer, t.h_out), fmt)
     cpr_log2 = int(round(math.log2(t.cpr)))
     assert 1 << cpr_log2 == t.cpr, "cpr must be a power of two"
-    k_cnt = fxp.to_q(t.f_inner / t.cpr, FMT.Q_FRAC)
-    assert k_cnt / (1 << FMT.Q_FRAC) == t.f_inner / t.cpr, "K_CNT not exact"
+    k_cnt = fxp.to_q(t.f_inner / t.cpr, fmt.Q_FRAC)
+    assert k_cnt / (1 << fmt.Q_FRAC) == t.f_inner / t.cpr, "K_CNT not exact"
     return FixedConfig(
         inner_c=ci, outer_c=co,
-        v_max=fxp.to_q(d.v_max, FMT.Q_FRAC),
-        omega_max=fxp.to_q(d.omega_max, FMT.Q_FRAC),
+        v_max=fxp.sat(fxp.to_q(d.v_max, fmt.Q_FRAC), fmt.W),
+        omega_max=fxp.sat(fxp.to_q(d.omega_max, fmt.Q_FRAC), fmt.W),
         k_cnt=k_cnt,
         k_pwm=pwm_k(d.v_max, t.pwm_steps, K_PWM_FRAC),
         half_period=t.pwm_steps, cpr_log2=cpr_log2,
@@ -634,7 +636,7 @@ def _aw_code(mode: str) -> int:
 
 
 def simulate_fixed(d: Design, fc: FixedConfig, sc: Scenario,
-                   aw_mode: str | None = None) -> dict:
+                   aw_mode: str | None = None, fmt: Fmt = FMT) -> dict:
     """Bit-exact closed loop, same event order as simulate() and the RTL.
 
     The plant advances on the 25 us grid (carrier peaks and valleys). The
@@ -650,13 +652,13 @@ def simulate_fixed(d: Design, fc: FixedConfig, sc: Scenario,
         ci["c_kt"] = 0
     if mode_o == "off":
         co["c_kt"] = 0
-    pin = PidFixed(ci, fc.v_max, _aw_code(mode_i), d.inner.integ == "tustin")
+    pin = PidFixed(ci, fc.v_max, _aw_code(mode_i), d.inner.integ == "tustin", fmt)
     pout = PidFixed(co, fc.omega_max, _aw_code(mode_o),
-                    d.outer.integ == "tustin")
-    vel = VelEstFixed(fc.k_cnt, fc.vel_shift)
+                    d.outer.integ == "tustin", fmt)
+    vel = VelEstFixed(fc.k_cnt, fc.vel_shift, fmt)
     h_p = t.t_load
     Ad, Bd = plant_zoh(d.motor, h_p)
-    plant = PlantFixed(Ad, Bd, d.v_max, fc.half_period)
+    plant = PlantFixed(Ad, Bd, d.v_max, fc.half_period, fmt)
     sub = int(round(t.h_in / h_p))
     ratio = int(round(t.h_out / t.h_in))
     n_in = int(round(sc.t_end / t.h_in))
@@ -664,21 +666,22 @@ def simulate_fixed(d: Design, fc: FixedConfig, sc: Scenario,
     duty_pending = 0
     omega_ref = 0
     cols = ("t_us", "theta_ref", "theta_meas", "omega_ref", "omega_meas",
-            "u_pwm", "duty", "count", "I_in", "sat_in")
+            "u_pwm", "duty", "count", "I_in", "sat_in", "omega_true")
     log = {k: [0] * n_in for k in cols}
     for k in range(n_in):
         tk = k * t.h_in
-        th_ref = fxp.to_q(_pw(sc.theta_ref, tk), FMT.Q_FRAC)
+        th_ref = fxp.sat(fxp.to_q(_pw(sc.theta_ref, tk), fmt.Q_FRAC), fmt.W)
         cnt = plant.count(fc.cpr_log2)
-        th_meas = theta_from_count(cnt, fc.cpr_log2)
+        th_meas = theta_from_count(cnt, fc.cpr_log2, fmt)
         w_meas = vel.step(cnt)
         if k % ratio == 0:
             omega_ref = pout.step(th_ref, th_meas)
         u = pin.step(omega_ref, w_meas)
-        duty_pending = duty_from_u(u, fc.k_pwm, fc.half_period, K_PWM_FRAC)
+        duty_pending = duty_from_u(u, fc.k_pwm, fc.half_period, K_PWM_FRAC,
+                                   fmt)
         for key, val in zip(cols, (int(round(tk * 1e6)), th_ref, th_meas,
                                    omega_ref, w_meas, u, duty_pending, cnt,
-                                   pin.I, int(pin.sat))):
+                                   pin.I, int(pin.sat), plant.x[1])):
             log[key][k] = val
         for s in range(sub):
             if s == 1:                 # carrier valley, 25 us after the peak
@@ -688,8 +691,8 @@ def simulate_fixed(d: Design, fc: FixedConfig, sc: Scenario,
     return log
 
 
-def fixed_to_float(log: dict) -> dict:
-    sc16 = float(1 << FMT.Q_FRAC)
+def fixed_to_float(log: dict, fmt: Fmt = FMT) -> dict:
+    sc16 = float(1 << fmt.Q_FRAC)
     out = {"t": np.array(log["t_us"]) * 1e-6}
     for k in ("theta_ref", "theta_meas", "omega_ref", "omega_meas", "u_pwm"):
         out[k] = np.array(log[k]) / sc16

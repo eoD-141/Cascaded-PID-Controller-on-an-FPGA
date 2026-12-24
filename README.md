@@ -37,6 +37,7 @@ sim/
   dc_motor_cascaded_pid.py golden model: plant, tuning, float vs fixed, export
   golden_fixed.py          bit-exact integer models of the RTL and plant
   fxp.py                   fixed-point helpers (rounding, saturation, hex)
+  sweeps.py                word-length and anti-windup (Tt) sweeps
   check_golden.py          self-checks of the model and exported files
   compare_csv.py           RTL CSV vs golden overlay
   hex/                     generated $readmemh files (gains, plant, vectors)
@@ -54,6 +55,7 @@ results/                 golden and RTL trajectory CSVs
 pip install -r sim/requirements.txt
 python sim/dc_motor_cascaded_pid.py          # --phase float | fixed | all
 python sim/check_golden.py
+python sim/sweeps.py                         # optional: word-length and Tt sweeps
 
 # 2. unit testbenches in Questa (from the repository root)
 vsim -c -do sim/questa/run_unit.do

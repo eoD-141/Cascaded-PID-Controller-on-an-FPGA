@@ -13,6 +13,7 @@ quartus/output_files/
 results/*.csv
 !results/golden_float_*.csv
 !results/golden_fixed_*.csv
+!results/sweep_*.csv
 build/
 sim/questa/*.log
 quartus/output_files/
