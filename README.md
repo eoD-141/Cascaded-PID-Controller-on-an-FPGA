@@ -18,6 +18,12 @@ flowchart LR
     VEL -- omega_meas --> INN
 ```
 
+## My role
+
+I directed this project: I set the requirements and constraints, had final say on the design, and am responsible for the result. I required the two-loop structure, the fixed-point rules and the self-checking closed-loop testbench, and I approved the architecture plan before any code was written. I ran the code and verified the mathematics as the work was produced.
+
+Claude wrote the code and documentation under my direction and proposed some of the design choices. I made the final call on what went in. Details are in [AI_USE.md](AI_USE.md).
+
 ## Repository layout
 
 ```
