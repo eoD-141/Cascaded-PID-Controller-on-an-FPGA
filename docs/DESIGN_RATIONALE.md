@@ -1,6 +1,6 @@
 # Design Rationale
 
-This document explains why the controller is built the way it is. Every number below comes from the code in this repository or from running it: `sim/dc_motor_cascaded_pid.py`, `sim/golden_fixed.py`, `sim/fxp.py`, the RTL in `rtl/`, the benches in `tb/`, and the Quartus project in `quartus/`. Values printed by the golden model are quoted from `python sim/dc_motor_cascaded_pid.py --phase all`. Values I derived by hand are marked *(derived)* and show the arithmetic. Synthesis and Questa results are the ones recorded in [`README.md`](../README.md).
+This document explains why the controller is built the way it is. Every number below comes from the code in this repository or from running it: `sim/dc_motor_cascaded_pid.py`, `sim/golden_fixed.py`, `sim/fxp.py`, the RTL in `rtl/`, the benches in `tb/`, and the Quartus project in `quartus/`. Values printed by the golden model are quoted from `python sim/dc_motor_cascaded_pid.py --phase all`. Values marked *(derived)* are calculated in the text, with the arithmetic shown. Synthesis and Questa results are the ones recorded in [`README.md`](../README.md).
 
 ---
 
@@ -20,7 +20,7 @@ The plant is a permanent-magnet DC motor. The parameters are the `Motor` datacla
 | $L$ | `Motor.L` | `2.75e-6` H |
 | $V_{bus}$ | `Design.v_max` | `12.0` V |
 
-I keep the controller in turn-based units (rev, rev/s, V) so that the encoder maps to Q8.16 by a pure shift (Section 3, ADR-1). `plant_ss()` therefore uses
+The controller works in turn-based units (rev, rev/s, V) so that the encoder maps to Q8.16 by a pure shift (Section 3, ADR-1). `plant_ss()` therefore uses
 
 $$
 x = \begin{bmatrix} i \\ \omega \\ \theta \end{bmatrix}
@@ -40,7 +40,7 @@ $$
 \end{aligned}
 $$
 
-This model is linear time-invariant, so there is no operating point and no Jacobian linearization step: $A$ and $B$ are exact. The only nonlinearities in the loop are the ones I put there on purpose (output clamps, saturating arithmetic) and the quantizers (encoder, PWM, fixed-point rounding). Coulomb friction, PWM ripple and dead-time distortion are not modelled (README, "Design notes and limitations").
+This model is linear time-invariant, so there is no operating point and no Jacobian linearization step: $A$ and $B$ are exact. The only nonlinearities in the loop are the deliberate ones (output clamps, saturating arithmetic) and the quantizers (encoder, PWM, fixed-point rounding). Coulomb friction, PWM ripple and dead-time distortion are not modelled (README, "Design notes and limitations").
 
 With the CTMS numbers, `plant_ss()` gives:
 
@@ -81,7 +81,7 @@ $$
 
 There are two different discretizations, and they serve different purposes.
 
-**Plant, for simulation (`plant_zoh()`).** I discretize with an exact zero-order hold (`scipy.signal.cont2discrete(..., method="zoh")`) at
+**Plant, for simulation (`plant_zoh()`).** The plant is discretized with an exact zero-order hold (`scipy.signal.cont2discrete(..., method="zoh")`) at
 
 $$
 h_p = \texttt{Timing.t\_load} = \frac{1}{2 f_{pwm}} = 25\ \mu\mathrm{s}
@@ -180,7 +180,7 @@ $$
 
 **Why $K_p = \omega_c \tau_m / K_\omega$.** Above the mechanical pole, $|G_\omega(j\omega)| \approx K_\omega/(\tau_m\omega)$, so this $K_p$ places the proportional-only crossover at $\omega_{c,i}$. The integral zero at $1/T_i = 2/\tau_m$ (18.85 Hz) adds a factor $|1 + 1/(j\omega T_i)|$, which is 1.068 at 42.6 Hz. That is why `loop_margins()` reports a crossover of 42.61 Hz, not 40 Hz *(derived check: $251.3/267.7 \times 1.068 \times 0.996 \approx 1.00$, where the last factor is the IIR magnitude)*.
 
-**Why $T_i = \tau_m/2$ and not $T_i = \tau_m$.** `ti_frac = 1` makes the PI zero cancel the motor pole, and the `--ti-frac` option exists to try it. I did not choose cancellation because of load disturbances. With $T_i = \tau_m$, the loop gain becomes $L = \omega_c/s$, but the load-torque path still holds the open-loop pole:
+**Why $T_i = \tau_m/2$ and not $T_i = \tau_m$.** `ti_frac = 1` makes the PI zero cancel the motor pole, and the `--ti-frac` option exists to try it. The design avoids cancellation because of load disturbances. With $T_i = \tau_m$, the loop gain becomes $L = \omega_c/s$, but the load-torque path still holds the open-loop pole:
 
 $$
 \frac{\Omega}{T_L} = \frac{G_d(s)}{1+L(s)} = \frac{K_d}{\tau_m s + 1}\cdot\frac{s}{s+\omega_c}
@@ -188,9 +188,9 @@ $$
 
 So torque disturbances would decay with the slow $\tau_m$ = 16.9 ms mode *(derived)*. Moving the zero to $2/\tau_m$ trades some phase margin for a faster integral (72.2° PM remains).
 
-**Why $K_{d,i} = 0$.** The derivative path is fully implemented and verified (`pidvec_inner_kd_bc`, `pidvec_inner_kd_tustin`, both at $K_d = 0.1\,K_p\tau_m$, $N = 10$). I leave it at 0 in `pid_defaults.vh` because a 1.22 rev/s quantization step per sample makes a velocity derivative mostly noise. README records that even $K_d = 0.05\,K_p\tau_m$ raised the steady-state voltage noise in the golden model from 0.05 to 0.30 V rms, about 6 times.
+**Why $K_{d,i} = 0$.** The derivative path is fully implemented and verified (`pidvec_inner_kd_bc`, `pidvec_inner_kd_tustin`, both at $K_d = 0.1\,K_p\tau_m$, $N = 10$). It stays at 0 in `pid_defaults.vh` because a 1.22 rev/s quantization step per sample makes a velocity derivative mostly noise. README records that even $K_d = 0.05\,K_p\tau_m$ raised the steady-state voltage noise in the golden model from 0.05 to 0.30 V rms, about 6 times.
 
-**Anti-windup time constant `Tt = 2e-3`.** If no $T_t$ is given, `pid_coeffs()` falls back to $T_t = T_i$ (8.44 ms) for a PI. I set $T_t$ = 2 ms, about $T_i/4$, so the integrator is pulled back about 4 times faster than the fallback. Then $c_{kt} = h/T_t = 10^{-4}/2\times10^{-3} = 0.05$. Results from the 0 → 20 rev saturation scenario (float model, `run_float()`):
+**Anti-windup time constant `Tt = 2e-3`.** If no $T_t$ is given, `pid_coeffs()` falls back to $T_t = T_i$ (8.44 ms) for a PI. The design uses $T_t$ = 2 ms, about $T_i/4$, so the integrator is pulled back about 4 times faster than the fallback. Then $c_{kt} = h/T_t = 10^{-4}/2\times10^{-3} = 0.05$. Results from the 0 → 20 rev saturation scenario (float model, `run_float()`):
 
 | `aw_mode` | Peak $\lvert I\rvert$ | Time saturated | Peak $\omega$ |
 | --- | --- | --- | --- |
@@ -220,7 +220,7 @@ Back-calculation at 2 ms removes the windup overshoot ($\omega_{max}$ = 50 rev/s
 - **From 12 ms up, back-calculation does nothing useful.** The integrator reaches its ±12 V clamp first, and the results match `off`.
 - **Anti-windup does not help every case.** With the load at 1.2 times stall torque for 50 ms while holding position, recovery to within 0.01 rev takes 131.8 ms at 2 ms and 122.0 ms with anti-windup off, because the wound-up integrator pushes back towards the target. Neither overshoots.
 
-I keep 2 ms because respecting the speed limit matters more here than a few milliseconds of acceleration. $T_t$ only sets `c_kt`, a runtime register, so it can be changed without recompiling. In RTL I have simulated only the 2 ms and `off` cases of the step; the other points are golden model only.
+I kept 2 ms after the sweep, because respecting the speed limit matters more here than a few milliseconds of acceleration. $T_t$ only sets `c_kt`, a runtime register, so it can be changed without recompiling. In RTL, only the 2 ms and `off` cases of the step have been simulated; the other points are golden model only.
 
 Resulting coefficients (Q6.18, `rtl/include/pid_defaults.vh`):
 
@@ -260,9 +260,9 @@ $K_{p,o} = 31.416$ is 98.2 % of the Q6.18 full scale $(2^{23}-1)/2^{18} = 31.999
 
 ### ADR-1: Q-formats and bit growth
 
-**Context.** I needed one signal format for position (±20 rev in the saturation test), velocity (±68 rev/s), voltage (±12 V) and the error terms, plus a coefficient format that holds both $K_{p,o} = 31.4$ and $c_{bi} = 0.0088$. All of this had to fit the 27 × 27 multiplier mode of a Cyclone V DSP block (Intel Cyclone V variable-precision DSP documentation, linked in the README).
+**Context.** The design needs one signal format for position (±20 rev in the saturation test), velocity (±68 rev/s), voltage (±12 V) and the error terms, plus a coefficient format that holds both $K_{p,o} = 31.4$ and $c_{bi} = 0.0088$. All of this had to fit the 27 × 27 multiplier mode of a Cyclone V DSP block (Intel Cyclone V variable-precision DSP documentation, linked in the README).
 
-**Alternatives considered.**
+**Alternatives.**
 - Mixed units (rad, rad/s). Rejected: the encoder would map to Q8.16 through a non-power-of-two constant.
 - A wider coefficient integer part (Q7.17) to get headroom above $K_{p,o}$. It would halve coefficient resolution: `c_bi` would drop to about 1,155 LSB *(derived)*.
 - Lowering the outer crossover to keep $K_{p,o}$ away from the limit.
@@ -304,20 +304,20 @@ $K_{p,o} = 31.416$ is 98.2 % of the Q6.18 full scale $(2^{23}-1)/2^{18} = 31.999
 | Q6.16 | Q6.18 | 8.1 V | 49,306 | $\omega_{max}$ = 50 rev/s does not fit in ±32 |
 
 - **Fraction bits.** 16 and 18 each sit 3 bits above the smallest width that keeps the error under one PWM step. Wider formats do not improve the closed loop: it stays within 1 count from Q8.13 / Q6.15 up. So 24 bits is a margin, not a minimum.
-- **Integer bits.** 6 coefficient bits is the minimum for $K_{p,o}$ = 31.4. For signals, Q7.16 (±64) gives the same results as Q8.16 in all three scenarios. I keep Q8 because the no-load speed of 68.4 rev/s does not fit in ±64.
-- **Q7.17 is better than I assumed.** I rejected it above for halving coefficient resolution. For these gains the cost is 4.3 mV instead of 0.44 mV, still under half a PWM step, with the same closed-loop behaviour. It would lift the $K_{p,o}$ ceiling from 32 to 64. I have not changed the RTL, but Q7.17 is the first thing to try if the outer loop needs to be faster.
+- **Integer bits.** 6 coefficient bits is the minimum for $K_{p,o}$ = 31.4. For signals, Q7.16 (±64) gives the same results as Q8.16 in all three scenarios. The design keeps Q8 because the no-load speed of 68.4 rev/s does not fit in ±64.
+- **Q7.17 costs less than expected.** The alternatives above count halved coefficient resolution against it. For these gains the cost is 4.3 mV instead of 0.44 mV, still under half a PWM step, with the same closed-loop behaviour. It would lift the $K_{p,o}$ ceiling from 32 to 64. The RTL still uses Q6.18, but Q7.17 is the first thing to try if the outer loop needs to be faster.
 
-The sweep covers the default gains, plus a derivative case ($K_d = 0.1\,K_p\tau_m$, $N = 10$) that gives the same thresholds. Much smaller gains would need more coefficient bits. The non-default widths were run only in the golden model, not in RTL simulation or Quartus, so I make no claim about their area or Fmax. The larger float-vs-fixed closed-loop $|\Delta u|$ (≤ 0.40 V) printed by `run_fixed()` comes from 1-count timing differences multiplied by $K_{p,i} \times 1.22$ rev/s per count, not from datapath precision.
+The sweep covers the default gains, plus a derivative case ($K_d = 0.1\,K_p\tau_m$, $N = 10$) that gives the same thresholds. Much smaller gains would need more coefficient bits. The non-default widths were run only in the golden model, not in RTL simulation or Quartus, so this document makes no claim about their area or Fmax. The larger float-vs-fixed closed-loop $|\Delta u|$ (≤ 0.40 V) printed by `run_fixed()` comes from 1-count timing differences multiplied by $K_{p,i} \times 1.22$ rev/s per count, not from datapath precision.
 
 ### ADR-2: One time-shared multiplier per `pid_core`
 
 **Context.** An update needs six products: $c_{pr}r$, $c_{py}y$, $c_{ad}D$, $c_{bd}\Delta y$, $c_{bi}\varepsilon$ and $c_{kt}(u-v)$. The inner loop has a budget of 5,000 clocks per sample.
 
-**Alternatives considered.**
+**Alternatives.**
 - Six parallel multipliers: one-cycle math, but six DSP blocks per core.
 - One multiplier shared by both cores. The outer (+1…+12) and inner (+20…+31) windows do not overlap, so this would fit in time, but it couples the two cores.
 
-**Decision and trade-off.** Each `pid_core` has one registered multiplier (`prod <= mul_a * mul_b`, 2-stage: registered operands and registered product) and a 13-state sequencer (`st` 1–12). Measured schedule: `u_valid` 11 clocks after `start`, new start accepted after 13 clocks. That uses 13 / 5,000 = 0.26 % of the inner period *(derived)*. Quartus reports **2 DSP blocks** for the whole design, one per core. The 11-clock latency is 0.22 µs, negligible next to the 25 µs duty reload delay. I kept one multiplier per core instead of one for both, so that `pid_core` stays a self-contained reusable module with its own bit-exact twin (`PidFixed`). The extra cost is one DSP block.
+**Decision and trade-off.** Each `pid_core` has one registered multiplier (`prod <= mul_a * mul_b`, 2-stage: registered operands and registered product) and a 13-state sequencer (`st` 1–12). Measured schedule: `u_valid` 11 clocks after `start`, new start accepted after 13 clocks. That uses 13 / 5,000 = 0.26 % of the inner period *(derived)*. Quartus reports **2 DSP blocks** for the whole design, one per core. The 11-clock latency is 0.22 µs, negligible next to the 25 µs duty reload delay. I approved one multiplier per core instead of one for both, so that `pid_core` stays a self-contained reusable module with its own bit-exact twin (`PidFixed`). The extra cost is one DSP block.
 
 The schedule also orders the dependencies. $c_{kt}(u - v)$ needs $u$, so it is issued at `st10`, after `u` is registered, and $I$ is written back at `st12`. `u_valid` leaves at `st11`, before back-calculation finishes, so anti-windup adds no output latency.
 
@@ -331,18 +331,18 @@ $$
 
 With `SHIFT = 2` ($a = 1/4$), `acc` keeps 2 extra fraction bits (`ACC_W = W + SHIFT + 1 = 27`), so the DC gain is exactly 1. The −3 dB point is about 461 Hz *(derived)*, roughly 11 times above the inner crossover.
 
-**Alternatives considered.**
+**Alternatives.**
 - A DSP multiply for $\Delta c \cdot K_{CNT}$.
 - The original single-cycle `vel_est` (commit `33bd1dc`).
 - The 3-stage version (commit `f0ba196`).
 
-**Decision and trade-off.** The multiply is a constant, so `const_mult.v` builds it from shifts and adds and uses no DSP. In the first Quartus compile, `cnt_prev → omega` failed 50 MHz: Fmax was 48.71 MHz (slack −0.530 ns) at slow 100 °C and 47.02 MHz (−1.266 ns) at slow −40 °C, because the subtract, the shift-add chain, the IIR and two saturations were all in one clock. I registered after the subtract (`dc_q`) and after the multiply (`w_q`). The results are bit-identical (same `velvec.hex` and closed-loop CSVs), latency grows by 2 clocks (inner start moves to +20), and the design now closes at **58.74 MHz / 56.44 MHz** (slack +2.977 / +2.281 ns). ALMs dropped from 2,252 to 2,198 and registers rose from 2,278 to 2,315. The slowest path is now inner `pid_core` `u` → `pwm_gen` `duty_pend`.
+**Decision and trade-off.** The multiply is a constant, so `const_mult.v` builds it from shifts and adds and uses no DSP. In the first Quartus compile, `cnt_prev → omega` failed 50 MHz: Fmax was 48.71 MHz (slack −0.530 ns) at slow 100 °C and 47.02 MHz (−1.266 ns) at slow −40 °C, because the subtract, the shift-add chain, the IIR and two saturations were all in one clock. `vel_est` now registers after the subtract (`dc_q`) and after the multiply (`w_q`). The results are bit-identical (same `velvec.hex` and closed-loop CSVs), latency grows by 2 clocks (inner start moves to +20), and the design now closes at **58.74 MHz / 56.44 MHz** (slack +2.977 / +2.281 ns). ALMs dropped from 2,252 to 2,198 and registers rose from 2,278 to 2,315. The slowest path is now inner `pid_core` `u` → `pwm_gen` `duty_pend`.
 
 ### ADR-4: Saturation, rounding and anti-windup policy
 
 **Context.** Fixed-point overflow wraps in two's complement, and a saturated actuator winds up any integrator.
 
-**Alternatives considered.**
+**Alternatives.**
 - Truncation instead of rounding.
 - Asymmetric saturation to $[-2^{W-1}, 2^{W-1}-1]$.
 - Anti-windup: back-calculation, conditional integration (clamp), or none. All three are in the RTL and selectable per loop through `CTRL[2]` / `CTRL[3]`.
@@ -356,7 +356,7 @@ With `SHIFT = 2` ($a = 1/4$), `acc` keeps 2 extra fraction bits (`ACC_W = W + SH
 
 **Context.** Three rates (20 kHz, 10 kHz, 1 kHz) have to stay phase-locked. Duty must change without cutting a PWM pulse. Gains must change atomically. And without a board, the closed loop can only be verified in simulation.
 
-**Alternatives considered.**
+**Alternatives.**
 - Independent counters per loop.
 - Duty reload on `u_valid`.
 - Direct-write gain registers.
@@ -392,7 +392,7 @@ With `SHIFT = 2` ($a = 1/4$), `acc` keeps 2 extra fraction bits (`ACC_W = W + SH
 | Half-applied gain set | `pid_regs.v` | Shadow registers + commit on `stb_outer` |
 | Timing failure at 50 MHz | `vel_est.v` | 3-stage pipeline (ADR-3) |
 
-I did not analyse quantization limit cycles separately. What the closed-loop benches show is a steady-state error within ±2 counts (step: −1 count; disturbance and saturation: 0 counts), with the step bench checking $|e| \le 2$ counts at the end of the run.
+Quantization limit cycles were not analysed separately. What the closed-loop benches show is a steady-state error within ±2 counts (step: −1 count; disturbance and saturation: 0 counts), with the step bench checking $|e| \le 2$ counts at the end of the run.
 
 ### 4.2 Verification artefacts
 
